@@ -7,7 +7,19 @@ import java.net.URL
 import java.net.URLEncoder
 
 object GeminiClient {
-    const val DEFAULT_MODEL = "gemini-flash-latest"
+    // Sırayla denenir; biri 503/429/404 verirse sıradakine geçilir
+    val DEFAULT_MODELS = listOf(
+        "gemini-3.5-flash-lite",
+        "gemini-3.1-flash-lite",
+        "gemini-3.6-flash",
+        "gemini-3.8-flash",
+        "gemini-2.5-flash-lite"
+    )
+
+    fun parseModels(s: String?): List<String> {
+        val l = (s ?: "").split(",", "\n", ";").map { it.trim() }.filter { it.isNotEmpty() }
+        return if (l.isEmpty()) DEFAULT_MODELS else l
+    }
 
     private const val SYSTEM =
         "Sen bir satranç çevirmenisin. Kullanıcı sana Chess.com'daki bir satranç koçunun oyun " +
@@ -63,5 +75,37 @@ object GeminiClient {
         } catch (e: Exception) {
             return Result(null, e.javaClass.simpleName + ": " + (e.message ?: ""), -1)
         }
+    }
+
+    // --- Model zinciri ---
+    class ChainResult(val text: String?, val model: String?, val error: String?, val blockMs: Long)
+
+    private val blockedUntil = HashMap<String, Long>()
+
+    @Synchronized private fun isBlocked(m: String): Boolean =
+        System.currentTimeMillis() < (blockedUntil[m] ?: 0L)
+
+    @Synchronized private fun block(m: String, ms: Long) {
+        blockedUntil[m] = System.currentTimeMillis() + ms
+    }
+
+    fun translateChain(key: String, models: List<String>, text: String, respectBlocks: Boolean): ChainResult {
+        var lastErr: String? = null
+        for (m in models) {
+            if (respectBlocks && isBlocked(m)) continue
+            val r = translate(key, m, text)
+            if (r.text != null) return ChainResult(r.text, m, null, 0L)
+            lastErr = m + " -> " + r.error
+            val keyProblem = r.code == 401 || r.code == 403 ||
+                (r.code == 400 && (r.error ?: "").contains("API key", ignoreCase = true))
+            if (keyProblem) return ChainResult(null, null, lastErr, 600_000L)
+            if (r.code == -1) return ChainResult(null, null, lastErr, 30_000L) // ağ yok
+            when (r.code) {
+                429 -> block(m, 300_000L)
+                404, 400 -> block(m, 3_600_000L)
+                else -> block(m, 60_000L)
+            }
+        }
+        return ChainResult(null, null, lastErr ?: "Tüm modeller meşgul", 0L)
     }
 }

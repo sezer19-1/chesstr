@@ -127,16 +127,15 @@ class ChessTrService : AccessibilityService() {
         io.execute {
             val prefs = getSharedPreferences("cfg", MODE_PRIVATE)
             val key = (prefs.getString("key", "") ?: "").trim()
-            val model = (prefs.getString("model", "") ?: "").trim().ifEmpty { GeminiClient.DEFAULT_MODEL }
 
-            // 1) Gemini (anahtar varsa)
+            // 1) Gemini modelleri sırayla (anahtar varsa)
             if (key.isNotEmpty() && System.currentTimeMillis() >= geminiBlockedUntil) {
-                val r = GeminiClient.translate(key, model, text)
+                val models = GeminiClient.parseModels(prefs.getString("models", ""))
+                val r = GeminiClient.translateChain(key, models, text, true)
                 if (r.text != null) {
-                    finish(text, r.text, false); return@execute
+                    finish(text, r.text + " ✦", false); return@execute
                 }
-                // Kota (429) ise 5 dk, diğer hatalarda 1 dk bekle
-                geminiBlockedUntil = System.currentTimeMillis() + (if (r.code == 429) 300_000L else 60_000L)
+                if (r.blockMs > 0) geminiBlockedUntil = System.currentTimeMillis() + r.blockMs
             }
 
             // 2) Google Çeviri (anahtarsız)

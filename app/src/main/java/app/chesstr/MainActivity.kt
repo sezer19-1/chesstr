@@ -43,7 +43,7 @@ class MainActivity : Activity() {
             textSize = 15f
             setPadding(0, pad, 0, 0)
             text = "Daha iyi çeviri (isteğe bağlı): Google AI Studio'dan ücretsiz Gemini anahtarı al ve buraya yapıştır. " +
-                "Boş bırakırsan Google Çeviri kullanılır."
+                "Gemini çevirilerinin sonunda ✦ görünür. Boş bırakırsan Google Çeviri kullanılır."
         }, ViewGroup.LayoutParams(match, wrap))
 
         val keyBox = EditText(this).apply {
@@ -54,9 +54,9 @@ class MainActivity : Activity() {
         root.addView(keyBox, ViewGroup.LayoutParams(match, wrap))
 
         val modelBox = EditText(this).apply {
-            hint = "Model adı"
-            inputType = InputType.TYPE_CLASS_TEXT
-            setText(prefs.getString("model", GeminiClient.DEFAULT_MODEL))
+            hint = "Modeller (virgülle ayır, soldan sağa denenir)"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            setText(prefs.getString("models", null) ?: GeminiClient.DEFAULT_MODELS.joinToString(", "))
         }
         root.addView(modelBox, ViewGroup.LayoutParams(match, wrap))
 
@@ -67,9 +67,16 @@ class MainActivity : Activity() {
             setOnClickListener {
                 prefs.edit()
                     .putString("key", keyBox.text.toString().trim())
-                    .putString("model", modelBox.text.toString().trim())
+                    .putString("models", modelBox.text.toString().trim())
                     .apply()
                 Toast.makeText(this@MainActivity, "Kaydedildi", Toast.LENGTH_SHORT).show()
+            }
+        })
+
+        root.addView(Button(this).apply {
+            text = "Varsayılan model listesi"
+            setOnClickListener {
+                modelBox.setText(GeminiClient.DEFAULT_MODELS.joinToString(", "))
             }
         })
 
@@ -77,18 +84,22 @@ class MainActivity : Activity() {
             text = "Test et"
             setOnClickListener {
                 val key = keyBox.text.toString().trim()
-                val model = modelBox.text.toString().trim().ifEmpty { GeminiClient.DEFAULT_MODEL }
+                val models = GeminiClient.parseModels(modelBox.text.toString())
                 if (key.isEmpty()) {
                     status.text = "Anahtar boş."
                     return@setOnClickListener
                 }
                 status.text = "Deneniyor..."
                 Thread {
-                    val r = GeminiClient.translate(
-                        key, model, "Hold up, your opponent's bishop is supporting the center! This is getting spicy."
+                    val r = GeminiClient.translateChain(
+                        key, models,
+                        "Hold up, your opponent's bishop is supporting the center! This is getting spicy.",
+                        false
                     )
                     runOnUiThread {
-                        status.text = if (r.text != null) "Çalışıyor:\n" + r.text else "Hata: " + r.error
+                        status.text = if (r.text != null)
+                            "Çalışıyor (" + r.model + "):\n" + r.text + " ✦"
+                        else "Hata: " + r.error
                     }
                 }.start()
             }
