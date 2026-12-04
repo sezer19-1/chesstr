@@ -67,6 +67,7 @@ class ChessTrService : AccessibilityService() {
     private var translator: Translator? = null
     private var modelReady = false
     private var onlineBlockedUntil = 0L
+    private var geminiBlockedUntil = 0L
     private val cache = HashMap<String, String>()
     private val pending = HashSet<String>()
     private val scan = Runnable { doScan() }
@@ -124,13 +125,28 @@ class ChessTrService : AccessibilityService() {
     private fun translate(text: String) {
         if (!pending.add(text)) return
         io.execute {
+            val prefs = getSharedPreferences("cfg", MODE_PRIVATE)
+            val key = (prefs.getString("key", "") ?: "").trim()
+            val model = (prefs.getString("model", "") ?: "").trim().ifEmpty { GeminiClient.DEFAULT_MODEL }
+
+            // 1) Gemini (anahtar varsa)
+            if (key.isNotEmpty() && System.currentTimeMillis() >= geminiBlockedUntil) {
+                val r = GeminiClient.translate(key, model, text)
+                if (r.text != null) {
+                    finish(text, r.text, false); return@execute
+                }
+                // Kota (429) ise 5 dk, diğer hatalarda 1 dk bekle
+                geminiBlockedUntil = System.currentTimeMillis() + (if (r.code == 429) 300_000L else 60_000L)
+            }
+
+            // 2) Google Çeviri (anahtarsız)
             val prepared = applyGlossary(text)
             val online = if (System.currentTimeMillis() >= onlineBlockedUntil) googleTranslate(prepared) else null
             if (online != null) {
-                finish(text, online)
+                finish(text, online, true)
             } else {
-                // Çevrimiçi çalışmadı: 60 sn boyunca tekrar deneme, çevrimdışı modele geç
                 onlineBlockedUntil = System.currentTimeMillis() + 60_000
+                // 3) Çevrimdışı model
                 handler.post { offlineTranslate(text, prepared) }
             }
         }
@@ -142,13 +158,13 @@ class ChessTrService : AccessibilityService() {
             pending.remove(original); return
         }
         t.translate(prepared)
-            .addOnSuccessListener { out -> finish(original, out) }
+            .addOnSuccessListener { out -> finish(original, out, true) }
             .addOnFailureListener { pending.remove(original) }
     }
 
-    private fun finish(original: String, translated: String) {
+    private fun finish(original: String, translated: String, fix: Boolean) {
         var out = translated
-        for ((a, b) in postFix) out = out.replace(a, b)
+        if (fix) for ((a, b) in postFix) out = out.replace(a, b)
         handler.post {
             cache[original] = out
             pending.remove(original)
