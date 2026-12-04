@@ -17,6 +17,11 @@ import com.google.mlkit.nl.translate.TranslateLanguage
 import com.google.mlkit.nl.translate.Translation
 import com.google.mlkit.nl.translate.Translator
 import com.google.mlkit.nl.translate.TranslatorOptions
+import org.json.JSONArray
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.util.concurrent.Executors
 
 class ChessTrService : AccessibilityService() {
 
@@ -33,18 +38,33 @@ class ChessTrService : AccessibilityService() {
         "its", "it's", "you're", "huh", "alright", "if", "my", "me", "we", "at", "as", "was"
     )
 
+    // Çeviriden önce uygulanan satranç terimi sözlüğü (uzun/çoğul olanlar önce)
+    private val glossary = listOf(
+        "pawns" to "piyonlar", "pawn" to "piyon",
+        "bishops" to "filler", "bishop" to "fil",
+        "rooks" to "kaleler", "rook" to "kale",
+        "queens" to "vezirler", "queen" to "vezir",
+        "kings" to "şahlar", "king" to "şah",
+        "castling" to "rok", "checkmate" to "mat"
+    )
+    // Çeviriden sonra düzeltilen tipik hatalar
+    private val postFix = listOf("şövalye" to "at", "Şövalye" to "At")
+
     private val handler = Handler(Looper.getMainLooper())
+    private val io = Executors.newSingleThreadExecutor()
     private lateinit var wm: WindowManager
     private var overlay: TextView? = null
     private var shown = false
     private var translator: Translator? = null
-    private var ready = false
+    private var modelReady = false
+    private var onlineBlockedUntil = 0L
     private val cache = HashMap<String, String>()
     private val pending = HashSet<String>()
     private val scan = Runnable { doScan() }
 
     override fun onServiceConnected() {
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
+        // Yedek: çevrimdışı model
         val opts = TranslatorOptions.Builder()
             .setSourceLanguage(TranslateLanguage.ENGLISH)
             .setTargetLanguage(TranslateLanguage.TURKISH)
@@ -52,7 +72,7 @@ class ChessTrService : AccessibilityService() {
         val t = Translation.getClient(opts)
         translator = t
         t.downloadModelIfNeeded(DownloadConditions.Builder().build())
-            .addOnSuccessListener { ready = true; scheduleScan() }
+            .addOnSuccessListener { modelReady = true }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -66,6 +86,7 @@ class ChessTrService : AccessibilityService() {
     override fun onDestroy() {
         handler.removeCallbacks(scan)
         hide()
+        io.shutdown()
         translator?.close()
         super.onDestroy()
     }
@@ -88,18 +109,77 @@ class ChessTrService : AccessibilityService() {
         val bounds = Rect()
         node.getBoundsInScreen(bounds)
         val tr = cache[text]
-        if (tr != null) show(tr, bounds) else if (ready) translate(text)
+        if (tr != null) show(tr, bounds) else translate(text)
     }
 
     private fun translate(text: String) {
         if (!pending.add(text)) return
-        translator?.translate(text)
-            ?.addOnSuccessListener { out ->
-                cache[text] = out
-                pending.remove(text)
-                scheduleScan()
+        io.execute {
+            val prepared = applyGlossary(text)
+            val online = if (System.currentTimeMillis() >= onlineBlockedUntil) googleTranslate(prepared) else null
+            if (online != null) {
+                finish(text, online)
+            } else {
+                // Çevrimiçi çalışmadı: 60 sn boyunca tekrar deneme, çevrimdışı modele geç
+                onlineBlockedUntil = System.currentTimeMillis() + 60_000
+                handler.post { offlineTranslate(text, prepared) }
             }
-            ?.addOnFailureListener { pending.remove(text) }
+        }
+    }
+
+    private fun offlineTranslate(original: String, prepared: String) {
+        val t = translator
+        if (t == null || !modelReady) {
+            pending.remove(original); return
+        }
+        t.translate(prepared)
+            .addOnSuccessListener { out -> finish(original, out) }
+            .addOnFailureListener { pending.remove(original) }
+    }
+
+    private fun finish(original: String, translated: String) {
+        var out = translated
+        for ((a, b) in postFix) out = out.replace(a, b)
+        handler.post {
+            cache[original] = out
+            pending.remove(original)
+            scheduleScan()
+        }
+    }
+
+    private fun applyGlossary(s: String): String {
+        var out = s
+        for ((en, tr) in glossary) {
+            out = Regex("\\b$en\\b", RegexOption.IGNORE_CASE).replace(out) { m ->
+                if (m.value[0].isUpperCase()) tr.replaceFirstChar { it.uppercase() } else tr
+            }
+        }
+        return out
+    }
+
+    private fun googleTranslate(text: String): String? {
+        return try {
+            val q = URLEncoder.encode(text, "UTF-8")
+            val url = URL("https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=tr&dt=t&q=$q")
+            val c = url.openConnection() as HttpURLConnection
+            c.connectTimeout = 5000
+            c.readTimeout = 7000
+            c.setRequestProperty("User-Agent", "Mozilla/5.0")
+            if (c.responseCode != 200) {
+                c.disconnect()
+                null
+            } else {
+                val body = c.inputStream.bufferedReader().use { it.readText() }
+                c.disconnect()
+                val arr = JSONArray(body).getJSONArray(0)
+                val sb = StringBuilder()
+                for (i in 0 until arr.length()) sb.append(arr.getJSONArray(i).getString(0))
+                val r = sb.toString()
+                if (r.isBlank()) null else r
+            }
+        } catch (e: Exception) {
+            null
+        }
     }
 
     private fun len(n: AccessibilityNodeInfo): Int = n.text?.length ?: 0
