@@ -38,17 +38,26 @@ class ChessTrService : AccessibilityService() {
         "its", "it's", "you're", "huh", "alright", "if", "my", "me", "we", "at", "as", "was"
     )
 
-    // Çeviriden önce uygulanan satranç terimi sözlüğü (uzun/çoğul olanlar önce)
+    // Çeviriden önce uygulanan değişimler. Türkçe kelime koymak yerine, Google'ın doğru
+    // Türkçeye çevirdiği İngilizce karşılıklar kullanılır (ek ve çekim bozulmasın diye).
+    // Deyimler önce, satranç taşları sonra; çoğul olanlar tekilden önce.
     private val glossary = listOf(
-        "pawns" to "piyonlar", "pawn" to "piyon",
-        "bishops" to "filler", "bishop" to "fil",
-        "rooks" to "kaleler", "rook" to "kale",
-        "queens" to "vezirler", "queen" to "vezir",
-        "kings" to "şahlar", "king" to "şah",
-        "castling" to "rok", "checkmate" to "mat"
+        "hold up" to "wait a moment",
+        "getting spicy" to "getting exciting",
+        "spicy" to "exciting",
+        "alright" to "okay",
+        "huh" to "right",
+        "bishops" to "elephants", "bishop" to "elephant",
+        "rooks" to "castles", "rook" to "castle",
+        "knights" to "horses", "knight" to "horse",
+        "queens" to "viziers", "queen" to "vizier",
+        "kings" to "shahs", "king" to "shah"
     )
     // Çeviriden sonra düzeltilen tipik hatalar
-    private val postFix = listOf("şövalye" to "at", "Şövalye" to "At")
+    private val postFix = listOf(
+        "şato" to "kale", "Şato" to "Kale",
+        "şövalye" to "at", "Şövalye" to "At"
+    )
 
     private val handler = Handler(Looper.getMainLooper())
     private val io = Executors.newSingleThreadExecutor()
